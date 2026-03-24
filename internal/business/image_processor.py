@@ -49,6 +49,8 @@ class ImageBatchProcessor:
             return f"{name}_convert_{original_ext}.{target_format}"
         elif process_type == "remove-shadow":
             return f"{name}_removeshadow{ext}"
+        elif process_type == "fixorient":
+            return f"{name}_fixorient{ext}"
         else:
             return f"{name}_{process_type}{ext}"
 
@@ -186,6 +188,31 @@ class ImageBatchProcessor:
             self.stats["failed"].append(f"{img_path} - 阴影去除失败：{str(e)}")
             return None
 
+    def fix_orientation(self, img_path):
+        """EXIF方向校正：根据EXIF信息自动旋转图片至正确方向"""
+        try:
+            img = Image.open(img_path)
+            
+            # 处理GIF：仅处理第一帧
+            if img.format and img.format.upper() == "GIF":
+                # 获取第一帧
+                img.seek(0)
+                # 转换为普通图像（非动画）
+                if img.mode in ("P", "RGBA"):
+                    img = img.convert("RGBA")
+                elif img.mode == "L":
+                    img = img.convert("RGB")
+            
+            # 使用ImageOps.exif_transpose自动根据EXIF方向校正
+            # 如果没有EXIF方向信息或方向正确，则返回原图
+            corrected_img = ImageOps.exif_transpose(img)
+            
+            img.close()
+            return corrected_img
+        except Exception as e:
+            self.stats["failed"].append(f"{img_path} - 方向校正失败：{str(e)}")
+            return None
+
     def process(self, process_type, resize_w=800, resize_h=600, scale=None, brightness=1.0, contrast=1.0, target_format="jpg"):
         """批量处理图片"""
         # 支持的图片格式
@@ -226,6 +253,10 @@ class ImageBatchProcessor:
                     new_filename = f"{name}.{target_format.lower()}"
             elif process_type == "remove-shadow":
                 processed_img = self.remove_shadow(img_path)
+                if processed_img:
+                    new_filename = self._get_processed_filename(filename, process_type)
+            elif process_type == "fixorient":
+                processed_img = self.fix_orientation(img_path)
                 if processed_img:
                     new_filename = self._get_processed_filename(filename, process_type)
             else:
