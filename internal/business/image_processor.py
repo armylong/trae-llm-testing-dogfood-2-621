@@ -1,6 +1,6 @@
 # image_processor.py（增强版本）
 import os
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageEnhance, ImageOps, ExifTags
 import argparse
 
 class ImageBatchProcessor:
@@ -49,6 +49,8 @@ class ImageBatchProcessor:
             return f"{name}_convert_{original_ext}.{target_format}"
         elif process_type == "remove-shadow":
             return f"{name}_removeshadow{ext}"
+        elif process_type == "fixorient":
+            return f"{name}_fixorient{ext}"
         else:
             return f"{name}_{process_type}{ext}"
 
@@ -186,6 +188,56 @@ class ImageBatchProcessor:
             self.stats["failed"].append(f"{img_path} - 阴影去除失败：{str(e)}")
             return None
 
+    def fix_orientation(self, img_path):
+        """EXIF方向自动校正：将倾斜、旋转的图片摆正，恢复正确的直立方向"""
+        img = None
+        try:
+            img = Image.open(img_path)
+            
+            # GIF仅处理第一帧
+            if getattr(img, "is_animated", False):
+                img.seek(0)
+            
+            # 读取EXIF方向标签
+            exif = img.getexif()
+            orientation = None
+            if exif:
+                for tag_id, value in exif.items():
+                    tag = ExifTags.TAGS.get(tag_id, tag_id)
+                    if tag == 'Orientation':
+                        orientation = value
+                        break
+            
+            # 根据方向标签执行旋转
+            # 方向值定义:
+            # 1 = 正常
+            # 3 = 需要旋转180度（头朝下）
+            # 6 = 需要逆时针旋转90度（向左转）
+            # 8 = 需要顺时针旋转90度（向右转）
+            if orientation == 3:
+                # 旋转180度（头朝下）
+                oriented_img = img.rotate(180, expand=True)
+                img.close()
+            elif orientation == 6:
+                # 逆时针旋转90度（向左转）
+                oriented_img = img.rotate(90, expand=True)
+                img.close()
+            elif orientation == 8:
+                # 顺时针旋转90度（向右转）
+                oriented_img = img.rotate(270, expand=True)  # 等同于-90度
+                img.close()
+            else:
+                # 方向正确，返回原图像的副本（避免原对象被关闭影响）
+                oriented_img = img.copy()
+                img.close()
+            
+            return oriented_img
+        except Exception as e:
+            if img:
+                img.close()
+            self.stats["failed"].append(f"{img_path} - 方向校正失败：{str(e)}")
+            return None
+
     def process(self, process_type, resize_w=800, resize_h=600, scale=None, brightness=1.0, contrast=1.0, target_format="jpg"):
         """批量处理图片"""
         # 支持的图片格式
@@ -228,6 +280,10 @@ class ImageBatchProcessor:
                 processed_img = self.remove_shadow(img_path)
                 if processed_img:
                     new_filename = self._get_processed_filename(filename, process_type)
+            elif process_type == "fixorient":
+                processed_img = self.fix_orientation(img_path)
+                if processed_img:
+                    new_filename = self._get_processed_filename(filename, process_type)
             else:
                 self.stats["failed"].append(f"{img_path} - 不支持的处理类型：{process_type}")
                 continue
@@ -236,10 +292,15 @@ class ImageBatchProcessor:
             if processed_img and new_filename:
                 save_path = os.path.join(self.output_dir, new_filename)
                 # 根据格式选择保存参数
+                save_kwargs = {}
                 if new_filename.lower().endswith((".jpg", ".jpeg")):
-                    processed_img.save(save_path, quality=95, subsampling=0)
-                else:
-                    processed_img.save(save_path)
+                    save_kwargs.update({"quality": 95, "subsampling": 0})
+                
+                # 保留EXIF信息（如果有）
+                if hasattr(processed_img, 'info') and 'exif' in processed_img.info:
+                    save_kwargs['exif'] = processed_img.info['exif']
+                
+                processed_img.save(save_path, **save_kwargs)
                 self.stats["success"] += 1
 
         # 输出统计报告
