@@ -4,7 +4,7 @@ from PIL import Image, ImageEnhance, ImageOps
 import argparse
 
 class ImageBatchProcessor:
-    """基础图片批量处理器：支持缩放、灰度化、增强、格式转换、去阴影"""
+    """基础图片批量处理器：支持缩放、灰度化、增强、格式转换、去阴影、EXIF方向校正"""
     def __init__(self, input_dir, output_dir, process_type=None):
         self.input_dir = input_dir
         self.process_type = process_type
@@ -49,6 +49,8 @@ class ImageBatchProcessor:
             return f"{name}_convert_{original_ext}.{target_format}"
         elif process_type == "remove-shadow":
             return f"{name}_removeshadow{ext}"
+        elif process_type == "fixorient":
+            return f"{name}_fixorient{ext}"
         else:
             return f"{name}_{process_type}{ext}"
 
@@ -186,6 +188,69 @@ class ImageBatchProcessor:
             self.stats["failed"].append(f"{img_path} - 阴影去除失败：{str(e)}")
             return None
 
+    def fix_orient_image(self, img_path):
+        """EXIF方向校正：根据EXIF Orientation标签自动旋转图片至正确方向"""
+        try:
+            img = Image.open(img_path)
+            
+            # 获取EXIF方向信息
+            orientation = None
+            try:
+                exif = img._getexif()
+                if exif is not None:
+                    orientation = exif.get(274)  # 274是Orientation标签的ID
+            except (AttributeError, KeyError, IndexError, TypeError):
+                orientation = None
+            
+            # 根据Orientation值进行旋转
+            # 1: 正常方向，无需处理
+            # 2: 水平翻转
+            # 3: 旋转180度
+            # 4: 垂直翻转
+            # 5: 顺时针旋转90度并水平翻转（需要逆时针90度+翻转来纠正）
+            # 6: 顺时针旋转90度（需要逆时针90度来纠正）
+            # 7: 逆时针旋转90度并水平翻转（需要顺时针90度+翻转来纠正）
+            # 8: 逆时针旋转90度（需要顺时针90度来纠正）
+            # 
+            # PIL的旋转方向：
+            # ROTATE_90 = 顺时针90度（逆时针270度）
+            # ROTATE_180 = 顺时针180度
+            # ROTATE_270 = 顺时针270度（逆时针90度）
+            if orientation == 1:
+                # 已经是正确方向，无需旋转
+                result_img = img.copy()
+            elif orientation == 2:
+                result_img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            elif orientation == 3:
+                result_img = img.transpose(Image.Transpose.ROTATE_180)
+            elif orientation == 4:
+                result_img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            elif orientation == 5:
+                # 顺时针90度+水平翻转 -> 逆时针90度+水平翻转来纠正
+                # 逆时针90度 = ROTATE_270
+                result_img = img.transpose(Image.Transpose.ROTATE_270).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            elif orientation == 6:
+                # 顺时针90度 -> 逆时针90度来纠正
+                # 逆时针90度 = ROTATE_270
+                result_img = img.transpose(Image.Transpose.ROTATE_270)
+            elif orientation == 7:
+                # 逆时针90度+水平翻转 -> 顺时针90度+水平翻转来纠正
+                # 顺时针90度 = ROTATE_90
+                result_img = img.transpose(Image.Transpose.ROTATE_90).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            elif orientation == 8:
+                # 逆时针90度 -> 顺时针90度来纠正
+                # 顺时针90度 = ROTATE_90
+                result_img = img.transpose(Image.Transpose.ROTATE_90)
+            else:
+                # 无EXIF方向信息或值为None，认为是正常方向
+                result_img = img.copy()
+            
+            img.close()
+            return result_img
+        except Exception as e:
+            self.stats["failed"].append(f"{img_path} - 方向校正失败：{str(e)}")
+            return None
+
     def process(self, process_type, resize_w=800, resize_h=600, scale=None, brightness=1.0, contrast=1.0, target_format="jpg"):
         """批量处理图片"""
         # 支持的图片格式
@@ -226,6 +291,10 @@ class ImageBatchProcessor:
                     new_filename = f"{name}.{target_format.lower()}"
             elif process_type == "remove-shadow":
                 processed_img = self.remove_shadow(img_path)
+                if processed_img:
+                    new_filename = self._get_processed_filename(filename, process_type)
+            elif process_type == "fixorient":
+                processed_img = self.fix_orient_image(img_path)
                 if processed_img:
                     new_filename = self._get_processed_filename(filename, process_type)
             else:
